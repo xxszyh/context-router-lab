@@ -18,3 +18,43 @@ jobs:
       - run: python -m ruff format --check src tests
       - if: matrix.python == '3.13'
         run: python -m mypy src tests
+
+  wheel-smoke:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and install the wheel with chat budgeting
+        shell: bash
+        run: |
+          python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/router-wheels" .
+          wheels=("$RUNNER_TEMP/router-wheels"/context_router_lab-*.whl)
+          test "${#wheels[@]}" -eq 1
+          test -f "${wheels[0]}"
+          python -m venv "$RUNNER_TEMP/router-wheel-env"
+          wheel_python="$RUNNER_TEMP/router-wheel-env/bin/python"
+          "$wheel_python" -m pip install "${wheels[0]}[chat_budget]"
+          "$wheel_python" -m pip check
+          "$wheel_python" -m pip install "pytest>=8.3,<9"
+      - name: Smoke-test the installed CLI and offline chat template
+        shell: bash
+        env:
+          HF_HUB_OFFLINE: '1'
+          TRANSFORMERS_OFFLINE: '1'
+        run: |
+          smoke_dir="$(mktemp -d "$RUNNER_TEMP/router-smoke.XXXXXXXX")"
+          cd "$smoke_dir"
+          wheel_bin="$RUNNER_TEMP/router-wheel-env/bin"
+          "$wheel_bin/ctxlab" longmemeval \
+            "$GITHUB_WORKSPACE/datasets/fixtures/longmemeval-smoke.json" smoke.json
+          test -s smoke.json
+          # Fail rather than skip the test if an optional import is broken.
+          "$wheel_bin/python" -I -c 'import jinja2, tokenizers, transformers'
+          "$wheel_bin/python" -I -m pytest \
+            "$GITHUB_WORKSPACE/tests/test_context_capacity.py::test_chat_count_includes_messages_and_assistant_prefix_without_stored_truncation"
